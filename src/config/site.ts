@@ -18,7 +18,8 @@ export const siteConfig = {
   // deployment that never got the env var configured still emits the real
   // domain; NEXT_PUBLIC_SITE_URL remains the way to override it (e.g. for a
   // staging deploy on its own subdomain).
-  url: process.env.NEXT_PUBLIC_SITE_URL || SITE.url,
+  // Trailing slashes are stripped so paths appended later ("/about") never double up.
+  url: (process.env.NEXT_PUBLIC_SITE_URL || SITE.url).trim().replace(/\/+$/, ""),
   // The share card the SEO team set on the previous site (og-imagenew.png).
   defaultOgImage: "/images/og-image.png",
   locale: "en_IN",

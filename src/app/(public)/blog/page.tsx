@@ -107,6 +107,10 @@ export default async function BlogIndexPage({
             </Reveal>
           ) : (
             <StaggerGroup
+              // Pagination and filters are client-side navigations that keep
+              // this grid mounted; its once-only reveal has already played,
+              // so new cards would stay invisible. A new key remounts it.
+              key={`${result.page}|${category ?? ""}|${tag ?? ""}|${q ?? ""}`}
               as="ul"
               className="grid list-none grid-cols-1 gap-[24px] sm:grid-cols-2 lg:grid-cols-3 lg:gap-[30px]"
             >

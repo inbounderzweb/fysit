@@ -11,11 +11,13 @@
     "seed:services": "tsx scripts/seed-services.ts",
     "seed:locations": "tsx scripts/seed-locations.ts",
     "email:test": "node --conditions=react-server --import tsx scripts/send-test-email.ts",
-    "test": "node --conditions=react-server --import tsx --test \"tests/**/*.test.ts\""
+    "test": "node --conditions=react-server --import tsx --test \"tests/**/*.test.ts\"",
+    "import:blog": "tsx scripts/import-wp-blog.ts"
   },
   "dependencies": {
     "@tiptap/extension-image": "^3.31.3",
     "@tiptap/extension-placeholder": "^3.31.3",
+    "@tiptap/extension-table": "^3.31.3",
     "@tiptap/extension-text-align": "^3.31.3",
     "@tiptap/pm": "^3.31.3",
     "@tiptap/react": "^3.31.3",
