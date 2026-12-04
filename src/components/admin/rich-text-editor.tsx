@@ -6,6 +6,7 @@ import StarterKit from "@tiptap/starter-kit";
 import Image from "@tiptap/extension-image";
 import TextAlign from "@tiptap/extension-text-align";
 import Placeholder from "@tiptap/extension-placeholder";
+import { TableKit } from "@tiptap/extension-table";
 import { MediaPickerModal } from "@/components/admin/media-picker";
 
 export function RichTextEditor({
@@ -27,6 +28,9 @@ export function RichTextEditor({
       Image,
       TextAlign.configure({ types: ["heading", "paragraph"] }),
       Placeholder.configure({ placeholder }),
+      // Posts imported from the old site contain tables; without this they
+      // would be dropped the first time such a post is saved here.
+      TableKit.configure({ table: { resizable: false } }),
     ],
     content: initialContent,
     editorProps: {

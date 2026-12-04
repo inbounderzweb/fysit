@@ -36,6 +36,8 @@ function buildInputFromFormData(formData: FormData) {
 }
 
 function revalidateBlogPages() {
+  // The homepage lists the latest posts too ("From Our Experts").
+  revalidatePath("/");
   revalidatePath("/blog");
   revalidatePath("/sitemap.xml");
 }
