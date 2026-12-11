@@ -6,18 +6,14 @@ export type EmailContent = {
 };
 
 export type SendEmailResult = {
-  /** Gmail's own ID for the sent message. */
+  /** The Message-ID header of the sent email. */
   messageId: string;
-  threadId?: string;
 };
 
 export type GmailConfig = {
-  clientId: string;
-  clientSecret: string;
-  refreshToken: string;
-  redirectUri?: string;
-  /** The authorised mailbox; used as the From address. */
+  /** The sending mailbox; used to sign in and as the From address. */
   user: string;
+  appPassword: string;
 };
 
 export type SendEmailResponse =

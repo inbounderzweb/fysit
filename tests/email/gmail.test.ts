@@ -1,48 +1,55 @@
-// The real googleapis and Nodemailer code runs here; only the network is faked.
+// The real Nodemailer code runs here against a local fake SMTP server.
 import assert from "node:assert/strict";
-import { beforeEach, describe, it, mock } from "node:test";
+import { createServer, type AddressInfo } from "node:net";
+import { beforeEach, describe, it, mock, type TestContext } from "node:test";
 import { createGmailSender, readGmailConfig } from "@/lib/email/gmail";
 import { EmailError, type EmailErrorCode } from "@/lib/email/errors";
 
-const config = {
-  clientId: "test-client-id",
-  clientSecret: "test-client-secret",
-  refreshToken: "test-refresh-token",
-  user: "sender@example.com",
-};
+const config = { user: "sender@example.com", appPassword: "testapppassword" };
 const message = { to: "customer@example.com", subject: "Hello", text: "Hi there" };
 
-type Reply = { status: number; body: unknown };
-const ok = (body: unknown): Reply => ({ status: 200, body });
-const apiError = (status: number, reason: string): Reply => ({
-  status,
-  body: { error: { code: status, errors: [{ reason }] } },
-});
-
-function fakeGoogle(replies: { token?: Reply[]; send?: Reply[] } = {}) {
-  const calls = { token: 0, send: [] as { authorization: string | null; mime: string }[] };
-  const fetchImplementation = (async (input: string | URL, init: RequestInit) => {
-    const url = String(input);
-    let next: Reply;
-    if (url.includes("oauth2.googleapis.com/token")) {
-      calls.token += 1;
-      next = replies.token?.shift() ?? ok({ access_token: `access-${calls.token}`, expires_in: 3600 });
-    } else {
-      assert.match(url, /gmail\/v1\/users\/me\/messages\/send/);
-      const { raw } = JSON.parse(String(init.body));
-      calls.send.push({
-        authorization: new Headers(init.headers).get("authorization"),
-        mime: Buffer.from(raw, "base64url").toString("utf8"),
-      });
-      next = replies.send?.shift() ?? ok({ id: "gmail-message-id", threadId: "thread-id" });
-    }
-    return new Response(JSON.stringify(next.body), {
-      status: next.status,
-      headers: { "content-type": "application/json" },
+/** `replies` overrides the server's answer to a command (AUTH, MAIL, or END for the message body). */
+async function fakeSmtp(t: TestContext, replies: { AUTH?: string; MAIL?: string; END?: string } = {}) {
+  const received = { recipients: [] as string[], mime: "", messages: 0 };
+  const server = createServer((socket) => {
+    let buffer = "";
+    let inData = false;
+    const say = (line: string) => socket.write(`${line}\r\n`);
+    say("220 fake ESMTP");
+    socket.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      let end: number;
+      while ((end = buffer.indexOf("\r\n")) >= 0) {
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        if (inData) {
+          if (line === ".") {
+            inData = false;
+            received.messages += 1;
+            say(replies.END ?? "250 OK");
+          } else received.mime += `${line}\r\n`;
+          continue;
+        }
+        const command = line.split(" ")[0].toUpperCase();
+        if (command === "EHLO") say("250-fake\r\n250 AUTH PLAIN");
+        else if (command === "AUTH") say(replies.AUTH ?? "235 Accepted");
+        else if (command === "MAIL") say(replies.MAIL ?? "250 OK");
+        else if (command === "RCPT") {
+          received.recipients.push(line.slice(line.indexOf("<") + 1, line.indexOf(">")));
+          say("250 OK");
+        } else if (command === "DATA") {
+          inData = true;
+          say("354 Go ahead");
+        } else if (command === "QUIT") socket.end("221 Bye\r\n");
+        else say("250 OK");
+      }
     });
-  }) as typeof fetch;
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => void server.close());
 
-  return { calls, send: createGmailSender(config, { fetchImplementation }) };
+  const { port } = server.address() as AddressInfo;
+  return { received, send: createGmailSender(config, { host: "127.0.0.1", port, secure: false, ignoreTLS: true }) };
 }
 
 const rejectsWith = (promise: Promise<unknown>, code: EmailErrorCode) =>
@@ -57,9 +64,9 @@ beforeEach(() => {
 });
 
 describe("Gmail sender", () => {
-  it("sends and returns the Gmail message ID", async () => {
-    const google = fakeGoogle();
-    const result = await google.send({
+  it("sends to every recipient and returns the message ID", async (t) => {
+    const smtp = await fakeSmtp(t);
+    const result = await smtp.send({
       ...message,
       to: ["a@example.com", "b@example.com"],
       cc: "c@example.com",
@@ -68,91 +75,58 @@ describe("Gmail sender", () => {
       html: "<h1>Hi there</h1>",
     });
 
-    assert.deepEqual(result, { messageId: "gmail-message-id", threadId: "thread-id" });
-    const [{ mime, authorization }] = google.calls.send;
-    assert.equal(authorization, "Bearer access-1");
+    assert.match(result.messageId, /^<.+>$/);
+    const { mime, recipients } = smtp.received;
+    assert.deepEqual(recipients, ["a@example.com", "b@example.com", "c@example.com", "hidden@example.com"]);
     assert.match(mime, /^From: .*<sender@example\.com>\r$/m);
-    assert.match(mime, /^To: a@example\.com, b@example\.com\r$/m);
-    assert.match(mime, /^Cc: c@example\.com\r$/m);
-    assert.match(mime, /^Bcc: hidden@example\.com\r$/m);
     assert.match(mime, /^Reply-To: reply@example\.com\r$/m);
     assert.match(mime, /multipart\/alternative/);
+    assert.doesNotMatch(mime, /hidden@example\.com/);
   });
 
-  it("reuses the access token between sends", async () => {
-    const google = fakeGoogle();
-    await google.send(message);
-    await google.send(message);
-    assert.equal(google.calls.token, 1);
-  });
+  const failures: [string, Parameters<typeof fakeSmtp>[1], EmailErrorCode][] = [
+    ["a wrong app password", { AUTH: "535 5.7.8 Username and Password not accepted" }, "AUTH_FAILED"],
+    ["too many logins", { AUTH: "454 4.7.0 Too many login attempts" }, "RATE_LIMITED"],
+    ["the daily limit", { MAIL: "550 5.4.5 Daily user sending limit exceeded" }, "RATE_LIMITED"],
+    ["a refused message", { END: "552 5.7.0 Message refused" }, "INVALID_MESSAGE"],
+  ];
 
-  it("refreshes an access token that has expired", async () => {
-    const google = fakeGoogle({ token: [ok({ access_token: "short-lived", expires_in: 1 })] });
-    await google.send(message);
-    await google.send(message);
-    assert.equal(google.calls.token, 2);
-    assert.equal(google.calls.send[1].authorization, "Bearer access-2");
-  });
-
-  it("refreshes and retries once when Gmail rejects the token early", async () => {
-    const google = fakeGoogle({ send: [apiError(401, "authError")] });
-    const result = await google.send(message);
-    assert.equal(result.messageId, "gmail-message-id");
-    assert.equal(google.calls.token, 2);
-    assert.equal(google.calls.send.length, 2);
-  });
-
-  for (const reason of ["invalid_grant", "invalid_client"]) {
-    it(`reports invalid OAuth credentials (${reason})`, async () => {
-      const google = fakeGoogle({ token: [{ status: reason === "invalid_client" ? 401 : 400, body: { error: reason } }] });
-      await rejectsWith(google.send(message), "AUTH_FAILED");
-      assert.equal(google.calls.send.length, 0);
+  for (const [name, replies, code] of failures) {
+    it(`reports ${name} as ${code}`, async (t) => {
+      const smtp = await fakeSmtp(t, replies);
+      await rejectsWith(smtp.send(message), code);
     });
   }
 
-  it("reports a 429 as rate limited without resending", async () => {
-    const google = fakeGoogle({ send: [apiError(429, "rateLimitExceeded")] });
-    await rejectsWith(google.send(message), "RATE_LIMITED");
-    assert.equal(google.calls.send.length, 1);
+  it("reports an unreachable server", async () => {
+    const send = createGmailSender(config, { host: "127.0.0.1", port: 1, secure: false });
+    await rejectsWith(send(message), "PROVIDER_UNAVAILABLE");
   });
 
-  it("reports a 403 quota error as rate limited", async () => {
-    const quota = apiError(403, "dailyLimitExceeded");
-    const google = fakeGoogle({ send: [quota, quota] });
-    await rejectsWith(google.send(message), "RATE_LIMITED");
-  });
-
-  it("reports missing permission", async () => {
-    const denied = apiError(403, "insufficientPermissions");
-    const google = fakeGoogle({ send: [denied, denied] });
-    await rejectsWith(google.send(message), "PERMISSION_DENIED");
-  });
-
-  it("does not resend after a Gmail server error", async () => {
-    const google = fakeGoogle({ send: [apiError(503, "backendError")] });
-    await rejectsWith(google.send(message), "PROVIDER_UNAVAILABLE");
-    assert.equal(google.calls.send.length, 1);
-  });
-
-  it("rejects header injection before contacting Google", async () => {
-    const google = fakeGoogle();
+  it("rejects header injection before sending", async (t) => {
+    const smtp = await fakeSmtp(t);
     for (const bad of [
       { subject: "Hello\r\nBcc: victim@example.com" },
       { to: "a@example.com\r\nBcc: victim@example.com" },
       { replyTo: "a@example.com, victim@example.com" },
     ]) {
-      await rejectsWith(google.send({ ...message, ...bad }), "INVALID_MESSAGE");
+      await rejectsWith(smtp.send({ ...message, ...bad }), "INVALID_MESSAGE");
     }
-    assert.equal(google.calls.token + google.calls.send.length, 0);
+    assert.equal(smtp.received.messages, 0);
   });
 
-  it("keeps credentials and content out of errors and logs", async () => {
-    const google = fakeGoogle({ send: [apiError(500, "backendError")] });
-    const error = await google.send(message).catch((caught: unknown) => caught);
+  it("keeps credentials and content out of errors and logs", async (t) => {
+    const smtp = await fakeSmtp(t, { END: `554 failed for ${message.to}` });
+    const error = await smtp.send(message).catch((caught: unknown) => caught);
     const output = JSON.stringify([logs, error, (error as Error).stack]);
-    for (const secret of [config.clientSecret, config.refreshToken, "access-1", message.to, message.text]) {
+    for (const secret of [config.appPassword, message.to, message.text]) {
       assert.ok(!output.includes(secret), `leaked: ${secret}`);
     }
+  });
+
+  it("ignores the spaces in a pasted app password", () => {
+    const read = readGmailConfig({ GMAIL_USER: config.user, GMAIL_APP_PASSWORD: "abcd efgh ijkl mnop" });
+    assert.equal(read.appPassword, "abcdefghijklmnop");
   });
 
   it("reports missing configuration", () => {

@@ -14,7 +14,7 @@ async function main() {
     subject: "Test email from the website",
     text: "This is a test. If you can read it, Gmail sending is working.",
   });
-  console.log(`Sent to ${to} (Gmail message ID ${messageId})`);
+  console.log(`Sent to ${to} (message ID ${messageId})`);
 }
 
 main().catch((error) => {

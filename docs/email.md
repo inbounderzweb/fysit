@@ -1,51 +1,39 @@
-# Email (Gmail API + Google OAuth2)
+# Email (Gmail SMTP + app password)
 
-Sends email from one authorised Gmail account, with no per-send login.
+Sends email from one Gmail account.
 
 | Path | Purpose |
 | --- | --- |
-| `src/lib/email/gmail.ts` | OAuth2 client and `sendEmail()` |
+| `src/lib/email/gmail.ts` | SMTP transport and `sendEmail()` |
 | `src/lib/email/templates/` | Email templates |
-| `src/lib/email/errors.ts` | Error codes and Google error mapping |
+| `src/lib/email/errors.ts` | Error codes and SMTP error mapping |
 | `src/services/notification.service.ts` | New-enquiry notifications |
 | `src/lib/email/send-handler.ts` | Auth, rate limit and validation for the API |
 | `src/validations/email.schema.ts` | Message validation and TypeScript types |
 | `src/app/api/email/send/route.ts` | `POST /api/email/send` |
 | `tests/email/` | Tests (`npm test`) |
 
-Nodemailer builds the MIME message and the Gmail API (`users.messages.send`) delivers it. Nodemailer's SMTP transport is not used: it needs the full-mailbox scope and does not return a Gmail message ID.
+Nodemailer delivers the mail through `smtp.gmail.com` on port 465 (TLS).
 
 ## Setup
 
-### 1. Google Cloud
+### 1. Create an app password
 
-1. In the Google Cloud project that owns your OAuth client, enable the **Gmail API**.
-2. The refresh token must include the `https://www.googleapis.com/auth/gmail.send` scope (`https://mail.google.com/` also works).
-3. On the OAuth consent screen, set the publishing status to **In production**. For an External app left in **Testing**, refresh tokens expire after 7 days.
-
-If you need a new refresh token, use the [OAuth 2.0 Playground](https://developers.google.com/oauthplayground):
-
-1. Add `https://developers.google.com/oauthplayground` to the OAuth client's authorised redirect URIs (the client must be of type "Web application").
-2. In the Playground settings, tick **Use your own OAuth credentials** and enter the client ID and secret.
-3. Authorise the `gmail.send` scope while signed in as the sending account.
-4. Exchange the code for tokens and copy the refresh token.
-5. Set `GOOGLE_REDIRECT_URI` to the same Playground URL.
+1. Turn on **2-Step Verification** for the sending Google account.
+2. Open [App passwords](https://myaccount.google.com/apppasswords), create one and copy the 16 characters.
 
 ### 2. Environment variables
 
 Set these in `.env.local`, and in the hosting provider's environment for production. Never add a `NEXT_PUBLIC_` prefix and never commit real values.
 
 ```env
-GOOGLE_CLIENT_ID=
-GOOGLE_CLIENT_SECRET=
-GOOGLE_REFRESH_TOKEN=
-GOOGLE_REDIRECT_URI=
 GMAIL_USER=
+GMAIL_APP_PASSWORD=
 ```
 
-`GMAIL_USER` must be the account that issued the refresh token (or one of its verified "Send mail as" aliases); otherwise Gmail replaces the From address. `GOOGLE_REDIRECT_URI` is only used when a token is issued, so sending works without it.
+`GMAIL_USER` must be the account that owns the app password. Spaces in the password are ignored.
 
-Restart the server after changing any of them.
+Restart the server after changing either of them.
 
 ## API
 
@@ -67,7 +55,7 @@ At least one of `html` or `text` is required; send both for the best deliverabil
 Success (`200`):
 
 ```json
-{ "success": true, "message": "Email sent successfully", "messageId": "gmail-message-id" }
+{ "success": true, "message": "Email sent successfully", "messageId": "<id@gmail.com>" }
 ```
 
 Failure:
@@ -89,9 +77,8 @@ Failure:
 | 413 | `PAYLOAD_TOO_LARGE` | Body over 2 MB |
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | Not `application/json` |
 | 429 | `RATE_LIMITED` | This app's limit or Gmail's quota |
-| 502 | `AUTH_FAILED` | Bad client ID or secret, or the refresh token is expired or revoked |
-| 502 | `PERMISSION_DENIED` | Gmail API disabled or scope missing |
-| 502 | `PROVIDER_UNAVAILABLE` | Timeout or Google error. The email may have been sent: check Sent before retrying |
+| 502 | `AUTH_FAILED` | Wrong address or app password, or the app password was revoked |
+| 502 | `PROVIDER_UNAVAILABLE` | Connection error or timeout. The email may have been sent: check Sent before retrying |
 | 503 | `NOT_CONFIGURED` | An environment variable is missing (named in the server log) |
 | 500 | `SEND_FAILED` | Unexpected error |
 
@@ -164,7 +151,7 @@ The forms on the home, services and Contact pages save the enquiry as soon as th
 npm run email:test -- you@example.com
 ```
 
-It reads `.env.local`, sends one message and prints the Gmail message ID, or says why it failed.
+It reads `.env.local`, sends one message and prints the message ID, or says why it failed.
 
 ## Enquiry notifications
 
@@ -177,15 +164,15 @@ The person who booked also gets a short confirmation (at most 3 per address and 
 - This app allows 20 requests per user per 10 minutes and 200 per hour overall. Calls made directly to `sendEmail` are not counted.
 - The limiter is in memory (`src/lib/rate-limit.ts`): it resets on restart and is per instance. Use a shared store such as Redis on serverless or multi-instance hosting.
 - Gmail has its own daily sending limits (roughly 500 recipients for a personal account and 2,000 for Workspace; check [Google's current limits](https://support.google.com/a/answer/166852)). Use a dedicated email provider for bulk mail.
-- Logs contain the message ID, recipient count and error code only. Don't log caught Google client errors: they include tokens and message content.
-- Sends are not retried automatically, to avoid duplicates. The one exception is a request Google rejected with 401 or 403, which is retried once with a fresh access token.
+- Logs contain the message ID, recipient count and error code only. Don't log caught SMTP errors: they can include email addresses.
+- Sends are not retried automatically, to avoid duplicates.
 
 ## Deployment
 
-1. Add the five variables to the production environment.
+1. Add the two variables to the production environment.
 2. Run `npm test` and `npm run build`.
-3. The route needs the Node.js runtime (the default), not Edge, and outbound HTTPS to `googleapis.com`.
+3. The route needs the Node.js runtime (the default), not Edge, and outbound access to `smtp.gmail.com` on port 465.
 4. Send one test email from the deployed site and confirm it arrives.
-5. If a secret leaks, reset the client secret in Google Cloud, revoke the app's access in the Google account, and issue a new refresh token.
+5. If the app password leaks, delete it in the Google account and create a new one.
 
-Changing the sending account's Google password revokes refresh tokens that carry Gmail scopes, so issue a new one afterwards.
+Changing the sending account's Google password revokes its app passwords, so create a new one afterwards.
