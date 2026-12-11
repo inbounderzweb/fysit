@@ -52,19 +52,29 @@ export function BlogCard({
             href={href}
             tabIndex={-1}
             aria-hidden
-            className="block overflow-hidden rounded-[20px]"
+            className="relative block aspect-[16/9] overflow-hidden rounded-[20px] bg-surface"
           >
+            {/* Blog images carry text and come in different shapes, so the
+                whole image is shown (contain) and any leftover space is
+                filled by a blurred copy of it rather than cropping. Both use
+                the same URL, so the browser downloads it once. */}
+            <Image
+              src={image.src}
+              alt=""
+              fill
+              sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 420px"
+              className="scale-110 object-cover opacity-60 blur-xl"
+            />
             <Image
               src={image.src}
               alt={image.alt}
-              width={700}
-              height={600}
+              fill
               sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 420px"
-              className="aspect-[700/600] w-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+              className="object-contain transition-transform duration-500 group-hover:scale-[1.04]"
             />
           </Link>
         ) : (
-          <div aria-hidden className="aspect-[700/600] w-full rounded-[20px] bg-surface" />
+          <div aria-hidden className="aspect-[16/9] w-full rounded-[20px] bg-surface" />
         )}
 
         {date && (
